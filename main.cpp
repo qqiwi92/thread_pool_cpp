@@ -6,7 +6,6 @@
 #include <mutex>
 #include <unistd.h>
 
-
 struct task_t {
   void operator()();
 };
@@ -49,4 +48,27 @@ th_pool_t::~th_pool_t()
   for (auto && th : ths_) {
     th.join();
   }
+}
+
+void th_pool_t::execute()
+{
+  std::unique_lock lck(mx_);
+  do {
+    auto proceed = [&]()
+    {
+      return !tasks_.empty() || stop_;
+    };
+    cd_.wait(lck, proceed);
+    if (tasks_.empty()) {
+      continue;
+    }
+    auto task = std::move(tasks_.front());
+    tasks_.pop();
+    lck.unlock();
+    try {
+      task();
+    } catch (...) {
+    }
+    lck.lock();
+  } while (!stop_ || !tasks_.empty());
 }
