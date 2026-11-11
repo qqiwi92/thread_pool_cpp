@@ -5,6 +5,8 @@
 #include <mutex>
 #include <mutex>
 #include <unistd.h>
+#include <iostream>
+#include <thread>
 
 struct task_t {
   void operator()();
@@ -14,6 +16,7 @@ struct th_pool_t {
   explicit th_pool_t(unsigned int k);
   ~th_pool_t();
   void submit(f_t f);
+  void stopNow();
 private:
   void execute();
   std::queue< f_t > tasks_;
@@ -22,6 +25,13 @@ private:
   bool stop_{false};
   std::vector< std::thread > ths_;
 };
+
+void th_pool_t::stopNow() {
+    mx_.lock();
+    tasks_ = {};
+    mx_.unlock();
+}
+
 void th_pool_t::submit(f_t f)
 {
   mx_.lock();
@@ -71,4 +81,19 @@ void th_pool_t::execute()
     }
     lck.lock();
   } while (!stop_ || !tasks_.empty());
+}
+
+int main()
+{
+  struct task_t {
+    void operator()()
+    {
+      static int a = 0;
+      std::cout << "hii" << a++ << "\n";
+    }
+  } run_td;
+  th_pool_t a = th_pool_t(5);
+  for (size_t i = 0; i < 100; i++) {
+    a.submit(run_td);   
+  }
 }
