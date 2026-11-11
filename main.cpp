@@ -1,45 +1,37 @@
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
+#include <iostream>
 #include <mutex>
 #include <queue>
-#include <condition_variable>
-#include <mutex>
-#include <mutex>
-#include <unistd.h>
-#include <iostream>
 #include <thread>
+#include <vector>
 
-struct task_t {
-  void operator()();
-};
 struct th_pool_t {
   using f_t = std::function< void(void) >;
-  explicit th_pool_t(unsigned int k);
+
+  explicit th_pool_t(unsigned int k, unsigned int max_k = 0);
   ~th_pool_t();
   void submit(f_t f);
-  void stopNow();
+  void stop_now();
+  void expand(unsigned int new_size);
+  size_t size();
+
 private:
   void execute();
   std::queue< f_t > tasks_;
   std::mutex mx_;
   std::condition_variable cd_;
   bool stop_{false};
+
+  unsigned int max_threads_;
   std::vector< std::thread > ths_;
 };
 
-void th_pool_t::stopNow() {
-    mx_.lock();
-    tasks_ = {};
-    mx_.unlock();
-}
-
-void th_pool_t::submit(f_t f)
-{
-  mx_.lock();
-  tasks_.push(std::move(f));
-  mx_.unlock();
-  cd_.notify_one();
-}
-th_pool_t::th_pool_t(unsigned int k)
+th_pool_t::th_pool_t(unsigned int k, unsigned int max_k):
+  max_threads_(max_k < k ? k * 2 : max_k)
 {
   auto thf = [this]()
   {
@@ -49,15 +41,66 @@ th_pool_t::th_pool_t(unsigned int k)
     ths_.emplace_back(thf);
   }
 }
+
 th_pool_t::~th_pool_t()
 {
-  mx_.lock();
-  stop_ = true;
-  mx_.unlock();
+  {
+    std::lock_guard lck(mx_);
+    stop_ = true;
+  }
   cd_.notify_all();
   for (auto && th : ths_) {
-    th.join();
+    if (th.joinable()) {
+      th.join();
+    }
   }
+}
+
+void th_pool_t::submit(f_t f)
+{
+  {
+    std::lock_guard lck(mx_);
+    if (stop_) {
+      return;
+    }
+    tasks_.push(std::move(f));
+  }
+  cd_.notify_one();
+}
+
+void th_pool_t::stop_now()
+{
+  {
+    std::lock_guard lck(mx_);
+    stop_ = true;
+    std::queue< f_t > empty;
+    std::swap(tasks_, empty);
+  }
+  cd_.notify_all();
+}
+
+void th_pool_t::expand(unsigned int new_size)
+{
+  std::lock_guard lck(mx_);
+  if (stop_ || new_size <= ths_.size()) {
+    return;
+  }
+
+  unsigned int target = std::min(new_size, max_threads_);
+  auto thf = [this]()
+  {
+    execute();
+  };
+
+  while (ths_.size() < target) {
+    ths_.emplace_back(thf);
+  }
+}
+
+size_t th_pool_t::size()
+{
+  std::lock_guard lck(mx_);
+  return ths_.size();
 }
 
 void th_pool_t::execute()
@@ -88,12 +131,25 @@ int main()
   struct task_t {
     void operator()()
     {
-      static int a = 0;
-      std::cout << "hii" << a++ << "\n";
+      static std::atomic< int > a{0};
+      int val = a.fetch_add(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      std::cout << "hii " << val << "\n";
     }
   } run_td;
-  th_pool_t a = th_pool_t(5);
+
+  th_pool_t pool(2, 6);
+  std::cout << "initial threads: " << pool.size() << "\n";
+
+  pool.expand(10);
+  std::cout << "expanded threads: " << pool.size() << "\n";
+
   for (size_t i = 0; i < 100; i++) {
-    a.submit(run_td);   
+    pool.submit(run_td);
   }
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  std::cout << "stopping pool without finishing\n";
+  pool.stop_now();
 }
