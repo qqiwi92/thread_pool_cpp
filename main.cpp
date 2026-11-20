@@ -126,6 +126,8 @@ void th_pool_t::execute()
   } while (!stop_ || !tasks_.empty());
 }
 
+std::mutex io_mx{};
+
 int main()
 {
   struct task_t {
@@ -134,7 +136,9 @@ int main()
       static std::atomic< int > a{0};
       int val = a.fetch_add(1);
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      std::cout << "hii " << val << "\n";
+      std::string s = "hii " + std::to_string(val) + "\n";
+      std::lock_guard< std::mutex > mx{io_mx};
+      std::cout << s;
     }
   } run_td;
 
